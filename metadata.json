@@ -1,0 +1,8 @@
+{
+  "name": "ビジュノベエディター",
+  "description": "ビジュノベ専用のエディターです。コピーして貼り付ければ誰でもビジュアルノベルが作れます！",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
