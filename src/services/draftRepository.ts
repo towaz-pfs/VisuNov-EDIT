@@ -4,6 +4,11 @@
  */
 
 import { EditorDraft, ScenarioConfig } from '../types';
+import {
+  loadCustomPlayerTargets,
+  mergeCustomPlayerTargets,
+  PlayerTargetConfig,
+} from './githubScenarioSync';
 import { parseBlogContent } from '../utils/parser';
 
 export const DRAFTS_STORAGE_KEY = 'visunov_editor_drafts_v1';
@@ -30,8 +35,17 @@ export interface BackupPayload {
   version: 1;
   exportedAt: string;
   playerTargetId?: string;
+  customTargets?: PlayerTargetConfig[];
   settings?: EditorSettings;
   drafts: EditorDraft[];
+}
+
+export interface TargetsBackupPayload {
+  format: 'visunov-editor-targets';
+  version: 1;
+  exportedAt: string;
+  playerTargetId?: string;
+  customTargets: PlayerTargetConfig[];
 }
 
 export interface ImportFileResult {
@@ -41,6 +55,9 @@ export interface ImportFileResult {
   sourceFormat: 'json' | 'text';
   restoredTargetId?: string;
   restoredSettings?: EditorSettings;
+  customTargets: PlayerTargetConfig[];
+  importedTargetsCount: number;
+  skippedTargetsCount: number;
 }
 
 export function getStoredEditorSettings(): EditorSettings {
@@ -265,13 +282,18 @@ export function downloadTextFile(filename: string, content: string, mimeType: st
 
 export function buildBackupPayload(
   drafts: EditorDraft[],
-  options?: { playerTargetId?: string; settings?: EditorSettings }
+  options?: {
+    playerTargetId?: string;
+    customTargets?: PlayerTargetConfig[];
+    settings?: EditorSettings;
+  }
 ): BackupPayload {
   return {
     format: 'visunov-editor-backup',
     version: 1,
     exportedAt: new Date().toISOString(),
     playerTargetId: options?.playerTargetId,
+    customTargets: options?.customTargets ?? loadCustomPlayerTargets(),
     settings: options?.settings ?? getStoredEditorSettings(),
     drafts,
   };
@@ -279,7 +301,11 @@ export function buildBackupPayload(
 
 export function exportAllDraftsAsJson(
   drafts: EditorDraft[],
-  options?: { playerTargetId?: string; settings?: EditorSettings }
+  options?: {
+    playerTargetId?: string;
+    customTargets?: PlayerTargetConfig[];
+    settings?: EditorSettings;
+  }
 ): string {
   const filename = `visunov-scenarios-${formatFilenameTimestamp()}.json`;
   const payload = buildBackupPayload(drafts, options);
@@ -287,9 +313,29 @@ export function exportAllDraftsAsJson(
   return filename;
 }
 
+export function exportTargetsAsJson(
+  customTargets: PlayerTargetConfig[],
+  playerTargetId?: string
+): string {
+  const filename = `visunov-targets-${formatFilenameTimestamp()}.json`;
+  const payload: TargetsBackupPayload = {
+    format: 'visunov-editor-targets',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    playerTargetId,
+    customTargets,
+  };
+  downloadTextFile(filename, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+  return filename;
+}
+
 export function exportSingleDraftAsJson(
   draft: EditorDraft,
-  options?: { playerTargetId?: string; settings?: EditorSettings }
+  options?: {
+    playerTargetId?: string;
+    customTargets?: PlayerTargetConfig[];
+    settings?: EditorSettings;
+  }
 ): string {
   const baseName = sanitizeFilename(draft.title, 'visunov-scenario');
   const filename = `${baseName}.json`;
@@ -436,6 +482,9 @@ class LocalStorageDraftRepository {
     let sourceFormat: 'json' | 'text' = 'text';
     let restoredTargetId: string | undefined;
     let restoredSettings: EditorSettings | undefined;
+    let customTargets = loadCustomPlayerTargets();
+    let importedTargetsCount = 0;
+    let skippedTargetsCount = 0;
 
     if (looksLikeJson) {
       let parsed: unknown;
@@ -454,6 +503,12 @@ class LocalStorageDraftRepository {
           candidates = parsed
             .map((item) => normalizeCandidateDraft(item, scenarios))
             .filter((item): item is StoredDraftRecord => item !== null);
+          if (candidates.length === 0) {
+            const targetMerge = mergeCustomPlayerTargets(parsed);
+            customTargets = targetMerge.customTargets;
+            importedTargetsCount = targetMerge.addedCount;
+            skippedTargetsCount = targetMerge.skippedCount;
+          }
         } else if (parsed && typeof parsed === 'object') {
           const obj = parsed as Record<string, unknown>;
           if (typeof obj.playerTargetId === 'string') {
@@ -464,6 +519,27 @@ class LocalStorageDraftRepository {
             if (s.editorMode === 'chat' || s.editorMode === 'text') {
               restoredSettings = setStoredEditorSettings({ editorMode: s.editorMode });
             }
+          }
+
+          const rawTargetsArray = Array.isArray(obj.customTargets)
+            ? obj.customTargets
+            : Array.isArray(obj.targets)
+              ? obj.targets
+              : null;
+          if (rawTargetsArray) {
+            const targetMerge = mergeCustomPlayerTargets(rawTargetsArray);
+            customTargets = targetMerge.customTargets;
+            importedTargetsCount = targetMerge.addedCount;
+            skippedTargetsCount = targetMerge.skippedCount;
+          } else if (
+            typeof obj.githubOwner === 'string' ||
+            typeof obj.owner === 'string' ||
+            typeof obj.account === 'string'
+          ) {
+            const targetMerge = mergeCustomPlayerTargets([obj]);
+            customTargets = targetMerge.customTargets;
+            importedTargetsCount = targetMerge.addedCount;
+            skippedTargetsCount = targetMerge.skippedCount;
           }
 
           if (Array.isArray(obj.drafts)) {
@@ -478,8 +554,14 @@ class LocalStorageDraftRepository {
           }
         }
 
-        if (candidates.length === 0 && !restoredSettings && !restoredTargetId) {
-          throw new Error('読み込めるシナリオデータが見つかりませんでした。');
+        const hasTargetsData = importedTargetsCount > 0 || skippedTargetsCount > 0;
+        if (
+          candidates.length === 0 &&
+          !restoredSettings &&
+          !restoredTargetId &&
+          !hasTargetsData
+        ) {
+          throw new Error('読み込めるシナリオまたは連携先データが見つかりませんでした。');
         }
       }
     }
@@ -544,6 +626,9 @@ class LocalStorageDraftRepository {
       sourceFormat,
       restoredTargetId,
       restoredSettings,
+      customTargets,
+      importedTargetsCount,
+      skippedTargetsCount,
     };
   }
 }

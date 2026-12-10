@@ -13,11 +13,20 @@ import {
 } from './types';
 import { DEFAULT_SCENARIOS } from './data/scenarios';
 import {
+  addCustomPlayerTarget,
+  CUSTOM_PLAYER_TARGETS_STORAGE_KEY,
+  CustomPlayerTargetInput,
+  DEFAULT_PLAYER_TARGET_ID,
+  getAllPlayerTargets,
   getPlayerTargetConfig,
   getStoredPlayerTargetId,
   isValidPlayerTargetId,
   loadCachedScenarios,
+  loadCustomPlayerTargets,
+  PLAYER_TARGET_STORAGE_KEY,
+  PlayerTargetConfig,
   PlayerTargetId,
+  removeCustomPlayerTarget,
   setStoredPlayerTargetId,
   syncScenariosFromGitHub,
 } from './services/githubScenarioSync';
@@ -28,6 +37,7 @@ import {
   exportAllDraftsAsJson,
   exportSingleDraftAsJson,
   exportSingleDraftAsText,
+  exportTargetsAsJson,
 } from './services/draftRepository';
 import AssetPicker from './components/AssetPicker';
 import IntegrationTargetsView from './components/IntegrationTargetsView';
@@ -65,19 +75,32 @@ interface PreviewSession {
 const AUTO_SAVE_DELAY_MS = 500;
 
 export default function App() {
+  const [customTargets, setCustomTargets] = useState<PlayerTargetConfig[]>(() =>
+    loadCustomPlayerTargets()
+  );
+  const customTargetsRef = useRef<PlayerTargetConfig[]>(customTargets);
+  customTargetsRef.current = customTargets;
+
+  const allPlayerTargets = useMemo(
+    () => getAllPlayerTargets(customTargets),
+    [customTargets]
+  );
+
   const [playerTargetId, setPlayerTargetId] = useState<PlayerTargetId>(() =>
-    getStoredPlayerTargetId()
+    getStoredPlayerTargetId(customTargets)
   );
   const playerTargetIdRef = useRef<PlayerTargetId>(playerTargetId);
   playerTargetIdRef.current = playerTargetId;
 
   const playerTarget = useMemo(
-    () => getPlayerTargetConfig(playerTargetId),
-    [playerTargetId]
+    () => getPlayerTargetConfig(playerTargetId, customTargets),
+    [playerTargetId, customTargets]
   );
 
   const initialCached = useMemo(
-    () => loadCachedScenarios(getStoredPlayerTargetId()),
+    () => loadCachedScenarios(playerTargetId),
+    // Only evaluate once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
@@ -157,7 +180,7 @@ export default function App() {
       }));
 
       try {
-        const result = await syncScenariosFromGitHub(targetId);
+        const result = await syncScenariosFromGitHub(targetId, customTargetsRef.current);
         if (syncRequestIdRef.current !== reqId || playerTargetIdRef.current !== targetId) {
           return;
         }
@@ -174,7 +197,7 @@ export default function App() {
         });
 
         if (showFeedback) {
-          const targetConfig = getPlayerTargetConfig(targetId);
+          const targetConfig = getPlayerTargetConfig(targetId, customTargetsRef.current);
           if (result.error) {
             showSyncNotice('error', result.error);
           } else {
@@ -229,6 +252,85 @@ export default function App() {
     [handleSyncGitHub]
   );
 
+  const handleAddCustomTarget = useCallback(
+    (input: CustomPlayerTargetInput): { ok: boolean; error?: string } => {
+      try {
+        const result = addCustomPlayerTarget(input);
+        setCustomTargets(result.customTargets);
+        customTargetsRef.current = result.customTargets;
+
+        const targetChanged = result.target.id !== playerTargetIdRef.current;
+        setStoredPlayerTargetId(result.target.id);
+        setPlayerTargetId(result.target.id);
+        playerTargetIdRef.current = result.target.id;
+
+        if (targetChanged) {
+          const cached = loadCachedScenarios(result.target.id);
+          if (cached) {
+            setScenarios(cached.scenarios);
+            setSyncState({
+              status: 'idle',
+              source: 'cache',
+              branch: cached.branch,
+              syncedAt: cached.syncedAt,
+              errorMessage: null,
+              scenarioCount: Object.keys(cached.scenarios).length,
+            });
+          }
+          void handleSyncGitHub({ targetId: result.target.id, showFeedback: false });
+        }
+
+        if (result.alreadyExists) {
+          showSyncNotice(
+            'success',
+            `「${result.target.label}」は登録済みのため、連携先を切り替えました`
+          );
+        } else {
+          showSyncNotice(
+            'success',
+            `連携先「${result.target.label}」を登録して切り替えました`
+          );
+        }
+
+        return { ok: true };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : '連携先の登録に失敗しました。',
+        };
+      }
+    },
+    [handleSyncGitHub, showSyncNotice]
+  );
+
+  const handleDeleteCustomTarget = useCallback(
+    (targetId: PlayerTargetId) => {
+      const removed = customTargetsRef.current.find((t) => t.id === targetId);
+      try {
+        const nextTargets = removeCustomPlayerTarget(targetId);
+        setCustomTargets(nextTargets);
+        customTargetsRef.current = nextTargets;
+
+        if (playerTargetIdRef.current === targetId) {
+          handleSelectPlayerTarget(DEFAULT_PLAYER_TARGET_ID);
+        }
+
+        showSyncNotice(
+          'success',
+          removed
+            ? `連携先「${removed.label}」を削除しました`
+            : '連携先を削除しました'
+        );
+      } catch (err: unknown) {
+        showSyncNotice(
+          'error',
+          err instanceof Error ? err.message : '連携先の削除に失敗しました。'
+        );
+      }
+    },
+    [handleSelectPlayerTarget, showSyncNotice]
+  );
+
   const executeSave = useCallback((payload: PendingSavePayload) => {
     setSaveStatus('saving');
     setSaveError(null);
@@ -281,16 +383,28 @@ export default function App() {
     handleSyncGitHub();
   }, [handleSyncGitHub]);
 
-  // Keep drafts synced across browser tabs
+  // Keep drafts & custom integration targets synced across browser tabs
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
       if (e.key === DRAFTS_STORAGE_KEY) {
         setDrafts(draftRepository.list(scenariosRef.current));
+      } else if (e.key === CUSTOM_PLAYER_TARGETS_STORAGE_KEY) {
+        const latestTargets = loadCustomPlayerTargets();
+        setCustomTargets(latestTargets);
+        customTargetsRef.current = latestTargets;
+        if (!isValidPlayerTargetId(playerTargetIdRef.current, latestTargets)) {
+          handleSelectPlayerTarget(DEFAULT_PLAYER_TARGET_ID);
+        }
+      } else if (e.key === PLAYER_TARGET_STORAGE_KEY) {
+        const nextId = getStoredPlayerTargetId(customTargetsRef.current);
+        if (nextId !== playerTargetIdRef.current) {
+          handleSelectPlayerTarget(nextId);
+        }
       }
     };
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
-  }, []);
+  }, [handleSelectPlayerTarget]);
 
   // Flush any pending save before closing tab
   useEffect(() => {
@@ -462,17 +576,42 @@ export default function App() {
     flushPendingSave();
     try {
       const latestDrafts = draftRepository.list(scenariosRef.current);
+      const latestCustomTargets = customTargetsRef.current;
       const filename = exportAllDraftsAsJson(latestDrafts, {
         playerTargetId: playerTargetIdRef.current,
+        customTargets: latestCustomTargets,
       });
+      const targetNote =
+        latestCustomTargets.length > 0
+          ? `・手動連携先${latestCustomTargets.length}件`
+          : '';
       showSyncNotice(
         'success',
-        `${filename} をダウンロードしました（${latestDrafts.length}件）`
+        `${filename} をダウンロードしました（シナリオ${latestDrafts.length}件${targetNote}）`
       );
     } catch (err: unknown) {
       showSyncNotice(
         'error',
         err instanceof Error ? err.message : 'JSONのエクスポートに失敗しました。'
+      );
+    }
+  };
+
+  const handleExportTargetsJson = () => {
+    try {
+      const latestCustomTargets = customTargetsRef.current;
+      const filename = exportTargetsAsJson(
+        latestCustomTargets,
+        playerTargetIdRef.current
+      );
+      showSyncNotice(
+        'success',
+        `${filename} をダウンロードしました（手動登録 ${latestCustomTargets.length}件）`
+      );
+    } catch (err: unknown) {
+      showSyncNotice(
+        'error',
+        err instanceof Error ? err.message : '連携先JSONのエクスポートに失敗しました。'
       );
     }
   };
@@ -495,6 +634,7 @@ export default function App() {
     try {
       const filename = exportSingleDraftAsJson(draft, {
         playerTargetId: playerTargetIdRef.current,
+        customTargets: customTargetsRef.current,
       });
       showSyncNotice('success', `${filename} をダウンロードしました`);
     } catch (err: unknown) {
@@ -520,8 +660,13 @@ export default function App() {
       );
 
       setDrafts(result.drafts);
+      setCustomTargets(result.customTargets);
+      customTargetsRef.current = result.customTargets;
 
-      if (result.restoredTargetId && isValidPlayerTargetId(result.restoredTargetId)) {
+      if (
+        result.restoredTargetId &&
+        isValidPlayerTargetId(result.restoredTargetId, result.customTargets)
+      ) {
         handleSelectPlayerTarget(result.restoredTargetId);
       }
 
@@ -534,17 +679,33 @@ export default function App() {
       }
 
       const formatLabel = result.sourceFormat === 'json' ? 'JSON' : 'テキスト';
+      const importedParts: string[] = [];
       if (result.importedDrafts.length > 0) {
+        importedParts.push(`シナリオ${result.importedDrafts.length}件`);
+      }
+      if (result.importedTargetsCount > 0) {
+        importedParts.push(`連携先${result.importedTargetsCount}件`);
+      }
+
+      const skippedParts: string[] = [];
+      if (result.skippedCount > 0) {
+        skippedParts.push(`シナリオ重複${result.skippedCount}件`);
+      }
+      if (result.skippedTargetsCount > 0) {
+        skippedParts.push(`連携先重複${result.skippedTargetsCount}件`);
+      }
+
+      if (importedParts.length > 0) {
         const skippedNote =
-          result.skippedCount > 0 ? `・重複${result.skippedCount}件スキップ` : '';
+          skippedParts.length > 0 ? `・${skippedParts.join('／')}スキップ` : '';
         showSyncNotice(
           'success',
-          `${result.importedDrafts.length}件のシナリオを読み込みました（${formatLabel}${skippedNote}）`
+          `${importedParts.join('・')}を読み込みました（${formatLabel}${skippedNote}）`
         );
-      } else if (result.skippedCount > 0) {
+      } else if (skippedParts.length > 0) {
         showSyncNotice(
           'success',
-          `同じ内容のシナリオが既に存在するためスキップしました（${result.skippedCount}件）`
+          `既に登録済みのためスキップしました（${skippedParts.join('・')}）`
         );
       } else {
         showSyncNotice('success', '設定データを読み込みました');
@@ -887,9 +1048,14 @@ export default function App() {
           />
         ) : view === 'targets' ? (
           <IntegrationTargetsView
+            targets={allPlayerTargets}
             activeTarget={playerTarget}
             syncState={syncState}
             onSelectTarget={handleSelectPlayerTarget}
+            onAddCustomTarget={handleAddCustomTarget}
+            onDeleteCustomTarget={handleDeleteCustomTarget}
+            onExportTargetsJson={handleExportTargetsJson}
+            onImportJson={(file) => handleImportFile(file)}
             onSyncNow={() => handleSyncGitHub({ showFeedback: true })}
           />
         ) : view === 'editor' && activeDraft ? (

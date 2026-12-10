@@ -6,7 +6,7 @@
 import { CharacterConfig, ItemConfig, ScenarioConfig } from '../types';
 import { DEFAULT_SCENARIOS } from '../data/scenarios';
 
-export type PlayerTargetId = 'towaz-pfs-visunov';
+export type PlayerTargetId = string;
 
 export interface PlayerTargetConfig {
   id: PlayerTargetId;
@@ -17,6 +17,14 @@ export interface PlayerTargetConfig {
   playerUrl: string;
   playerOrigin: string;
   displayHost: string;
+  isCustom?: boolean;
+}
+
+export interface CustomPlayerTargetInput {
+  githubOwner: string;
+  githubRepo?: string;
+  label?: string;
+  description?: string;
 }
 
 export const VISUNOV_PLAYER_TARGET: PlayerTargetConfig = {
@@ -28,29 +36,292 @@ export const VISUNOV_PLAYER_TARGET: PlayerTargetConfig = {
   playerUrl: 'https://towaz-pfs.github.io/VisuNov/',
   playerOrigin: 'https://towaz-pfs.github.io',
   displayHost: 'towaz-pfs.github.io/VisuNov',
+  isCustom: false,
 };
 
 /**
- * Registry of available player integration targets.
- * Add new entries here in the future to expose additional targets in the 連携先 tab.
+ * Built-in player integration targets.
  */
-export const PLAYER_TARGETS: Record<PlayerTargetId, PlayerTargetConfig> = {
-  'towaz-pfs-visunov': VISUNOV_PLAYER_TARGET,
-};
+export const BUILTIN_PLAYER_TARGETS: PlayerTargetConfig[] = [VISUNOV_PLAYER_TARGET];
 
-export const PLAYER_TARGET_LIST: PlayerTargetConfig[] = Object.values(PLAYER_TARGETS);
-
-export const DEFAULT_PLAYER_TARGET_ID: PlayerTargetId = 'towaz-pfs-visunov';
+export const DEFAULT_PLAYER_TARGET_ID: PlayerTargetId = VISUNOV_PLAYER_TARGET.id;
 export const PLAYER_TARGET_STORAGE_KEY = 'adv_editor_player_target';
+export const CUSTOM_PLAYER_TARGETS_STORAGE_KEY = 'visunov_editor_custom_targets_v1';
 
-export function isValidPlayerTargetId(value: string | null): value is PlayerTargetId {
-  return Boolean(value && Object.prototype.hasOwnProperty.call(PLAYER_TARGETS, value));
+const GITHUB_OWNER_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const GITHUB_REPO_REGEX = /^[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * Parse a GitHub account name, `owner/repo`, GitHub URL, or GitHub Pages URL
+ * into `{ githubOwner, githubRepo? }`.
+ */
+export function parseAccountOrUrlInput(rawInput: string): {
+  githubOwner: string;
+  githubRepo?: string;
+} {
+  const trimmed = rawInput.trim().replace(/^@+/, '');
+  if (!trimmed) {
+    return { githubOwner: '' };
+  }
+
+  // Match GitHub Pages URL: https://<owner>.github.io/<repo>/
+  const pagesMatch = trimmed.match(
+    /^https?:\/\/([A-Za-z0-9-]+)\.github\.io(?:\/([A-Za-z0-9._-]+))?/i
+  );
+  if (pagesMatch) {
+    return {
+      githubOwner: pagesMatch[1],
+      githubRepo: pagesMatch[2] || undefined,
+    };
+  }
+
+  // Match GitHub repo/profile URL: https://github.com/<owner>/<repo>
+  const ghMatch = trimmed.match(
+    /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]+)(?:\/([A-Za-z0-9._-]+))?/i
+  );
+  if (ghMatch) {
+    const repo = ghMatch[2]?.replace(/\.git$/i, '');
+    return {
+      githubOwner: ghMatch[1],
+      githubRepo: repo || undefined,
+    };
+  }
+
+  // Match shorthand: owner/repo
+  const slashMatch = trimmed.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/);
+  if (slashMatch) {
+    return {
+      githubOwner: slashMatch[1],
+      githubRepo: slashMatch[2].replace(/\.git$/i, ''),
+    };
+  }
+
+  return { githubOwner: trimmed };
 }
 
-export function getStoredPlayerTargetId(): PlayerTargetId {
+export function buildCustomTargetId(githubOwner: string, githubRepo: string): string {
+  const ownerLower = githubOwner.trim().toLowerCase();
+  const repoLower = githubRepo.trim().toLowerCase();
+  if (
+    ownerLower === VISUNOV_PLAYER_TARGET.githubOwner.toLowerCase() &&
+    repoLower === VISUNOV_PLAYER_TARGET.githubRepo.toLowerCase()
+  ) {
+    return VISUNOV_PLAYER_TARGET.id;
+  }
+  return `custom-${ownerLower}-${repoLower}`;
+}
+
+export function createCustomPlayerTarget(
+  input: CustomPlayerTargetInput
+): PlayerTargetConfig {
+  const parsed = parseAccountOrUrlInput(input.githubOwner);
+  const githubOwner = parsed.githubOwner.trim();
+  const rawRepo = (input.githubRepo?.trim() || parsed.githubRepo || 'VisuNov').replace(
+    /^\/+|\/+$/g,
+    ''
+  );
+  const githubRepo = rawRepo || 'VisuNov';
+
+  if (!githubOwner) {
+    throw new Error('GitHubアカウント名を入力してください。');
+  }
+  if (!GITHUB_OWNER_REGEX.test(githubOwner)) {
+    throw new Error(
+      'GitHubアカウント名は半角英数字とハイフンのみで入力してください（先頭・末尾ハイフン不可）。'
+    );
+  }
+  if (!GITHUB_REPO_REGEX.test(githubRepo)) {
+    throw new Error(
+      'リポジトリ名は半角英数字・ハイフン・アンダースコア・ドットのみで入力してください。'
+    );
+  }
+
+  const id = buildCustomTargetId(githubOwner, githubRepo);
+  const label = input.label?.trim() || `${githubOwner} (${githubRepo})`;
+  const description =
+    input.description?.trim() ||
+    `手動登録された連携先（${githubOwner}/${githubRepo}）`;
+  const playerOrigin = `https://${githubOwner}.github.io`;
+  const playerUrl = `${playerOrigin}/${githubRepo}/`;
+  const displayHost = `${githubOwner}.github.io/${githubRepo}`;
+
+  return {
+    id,
+    label,
+    description,
+    githubOwner,
+    githubRepo,
+    playerUrl,
+    playerOrigin,
+    displayHost,
+    isCustom: id !== VISUNOV_PLAYER_TARGET.id,
+  };
+}
+
+export function normalizeCustomPlayerTarget(raw: unknown): PlayerTargetConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+
+  const rawOwner =
+    typeof obj.githubOwner === 'string'
+      ? obj.githubOwner
+      : typeof obj.owner === 'string'
+        ? obj.owner
+        : typeof obj.account === 'string'
+          ? obj.account
+          : '';
+  const rawRepo =
+    typeof obj.githubRepo === 'string'
+      ? obj.githubRepo
+      : typeof obj.repo === 'string'
+        ? obj.repo
+        : '';
+
+  if (!rawOwner.trim()) return null;
+
+  try {
+    const built = createCustomPlayerTarget({
+      githubOwner: rawOwner,
+      githubRepo: rawRepo || undefined,
+      label: typeof obj.label === 'string' ? obj.label : undefined,
+      description: typeof obj.description === 'string' ? obj.description : undefined,
+    });
+    // Never duplicate the built-in target in custom list
+    if (!built.isCustom) return null;
+    return built;
+  } catch {
+    return null;
+  }
+}
+
+export function loadCustomPlayerTargets(): PlayerTargetConfig[] {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_PLAYER_TARGETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>([VISUNOV_PLAYER_TARGET.id]);
+    const list: PlayerTargetConfig[] = [];
+    for (const item of parsed) {
+      const normalized = normalizeCustomPlayerTarget(item);
+      if (normalized && !seen.has(normalized.id)) {
+        seen.add(normalized.id);
+        list.push(normalized);
+      }
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomPlayerTargets(targets: PlayerTargetConfig[]): void {
+  const clean = targets.filter((t) => t.isCustom && t.id !== VISUNOV_PLAYER_TARGET.id);
+  try {
+    window.localStorage.setItem(CUSTOM_PLAYER_TARGETS_STORAGE_KEY, JSON.stringify(clean));
+  } catch {
+    throw new Error('連携先設定をブラウザに保存できませんでした。');
+  }
+}
+
+export function addCustomPlayerTarget(input: CustomPlayerTargetInput): {
+  target: PlayerTargetConfig;
+  customTargets: PlayerTargetConfig[];
+  alreadyExists: boolean;
+} {
+  const candidate = createCustomPlayerTarget(input);
+  const existing = loadCustomPlayerTargets();
+
+  if (candidate.id === VISUNOV_PLAYER_TARGET.id) {
+    return {
+      target: VISUNOV_PLAYER_TARGET,
+      customTargets: existing,
+      alreadyExists: true,
+    };
+  }
+
+  const found = existing.find((t) => t.id === candidate.id);
+  if (found) {
+    return {
+      target: found,
+      customTargets: existing,
+      alreadyExists: true,
+    };
+  }
+
+  const next = [...existing, candidate];
+  saveCustomPlayerTargets(next);
+  return {
+    target: candidate,
+    customTargets: next,
+    alreadyExists: false,
+  };
+}
+
+export function removeCustomPlayerTarget(targetId: PlayerTargetId): PlayerTargetConfig[] {
+  const existing = loadCustomPlayerTargets();
+  const next = existing.filter((t) => t.id !== targetId);
+  saveCustomPlayerTargets(next);
+  return next;
+}
+
+export function mergeCustomPlayerTargets(rawItems: unknown[]): {
+  customTargets: PlayerTargetConfig[];
+  addedCount: number;
+  skippedCount: number;
+} {
+  const existing = loadCustomPlayerTargets();
+  const existingIds = new Set<string>([
+    VISUNOV_PLAYER_TARGET.id,
+    ...existing.map((t) => t.id),
+  ]);
+
+  const added: PlayerTargetConfig[] = [];
+  let skippedCount = 0;
+
+  for (const raw of rawItems) {
+    const normalized = normalizeCustomPlayerTarget(raw);
+    if (!normalized) continue;
+    if (existingIds.has(normalized.id)) {
+      skippedCount += 1;
+      continue;
+    }
+    existingIds.add(normalized.id);
+    added.push(normalized);
+  }
+
+  const merged = [...existing, ...added];
+  if (added.length > 0) {
+    saveCustomPlayerTargets(merged);
+  }
+
+  return {
+    customTargets: merged,
+    addedCount: added.length,
+    skippedCount,
+  };
+}
+
+export function getAllPlayerTargets(
+  customTargets: PlayerTargetConfig[] = loadCustomPlayerTargets()
+): PlayerTargetConfig[] {
+  return [...BUILTIN_PLAYER_TARGETS, ...customTargets];
+}
+
+export function isValidPlayerTargetId(
+  value: string | null | undefined,
+  customTargets: PlayerTargetConfig[] = loadCustomPlayerTargets()
+): value is PlayerTargetId {
+  if (!value) return false;
+  return getAllPlayerTargets(customTargets).some((t) => t.id === value);
+}
+
+export function getStoredPlayerTargetId(
+  customTargets: PlayerTargetConfig[] = loadCustomPlayerTargets()
+): PlayerTargetId {
   try {
     const stored = window.localStorage.getItem(PLAYER_TARGET_STORAGE_KEY);
-    if (isValidPlayerTargetId(stored)) {
+    if (isValidPlayerTargetId(stored, customTargets)) {
       return stored;
     }
   } catch {
@@ -68,9 +339,13 @@ export function setStoredPlayerTargetId(targetId: PlayerTargetId): void {
 }
 
 export function getPlayerTargetConfig(
-  targetId: PlayerTargetId = DEFAULT_PLAYER_TARGET_ID
+  targetId: PlayerTargetId = DEFAULT_PLAYER_TARGET_ID,
+  customTargets: PlayerTargetConfig[] = loadCustomPlayerTargets()
 ): PlayerTargetConfig {
-  return PLAYER_TARGETS[targetId] ?? VISUNOV_PLAYER_TARGET;
+  return (
+    getAllPlayerTargets(customTargets).find((t) => t.id === targetId) ??
+    VISUNOV_PLAYER_TARGET
+  );
 }
 
 export function getCacheKeyForTarget(targetId: PlayerTargetId): string {
@@ -541,12 +816,13 @@ async function fetchWithTimeout(
 
 /**
  * Fetch and parse the latest scenarios.ts directly from the selected target's public GitHub repo
- * (with server proxy fallback and local cache/bundled fallback).
+ * (with local cache and bundled fallback).
  */
 export async function syncScenariosFromGitHub(
-  targetId: PlayerTargetId = getStoredPlayerTargetId()
+  targetId: PlayerTargetId = getStoredPlayerTargetId(),
+  customTargets: PlayerTargetConfig[] = loadCustomPlayerTargets()
 ): Promise<SyncScenariosResult> {
-  const target = getPlayerTargetConfig(targetId);
+  const target = getPlayerTargetConfig(targetId, customTargets);
   const branches = ['main', 'master'];
   const cacheBuster = Date.now();
   let lastError = '';
