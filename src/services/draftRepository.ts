@@ -7,6 +7,13 @@ import { EditorDraft, ScenarioConfig } from '../types';
 import { parseBlogContent } from '../utils/parser';
 
 export const DRAFTS_STORAGE_KEY = 'visunov_editor_drafts_v1';
+export const SETTINGS_STORAGE_KEY = 'visunov_editor_settings_v1';
+
+export type StoredEditorMode = 'chat' | 'text';
+
+export interface EditorSettings {
+  editorMode?: StoredEditorMode;
+}
 
 interface StoredDraftRecord {
   id: string;
@@ -16,6 +23,51 @@ interface StoredDraftRecord {
   createdAt: string;
   updatedAt: string;
   archived?: boolean;
+}
+
+export interface BackupPayload {
+  format: 'visunov-editor-backup';
+  version: 1;
+  exportedAt: string;
+  playerTargetId?: string;
+  settings?: EditorSettings;
+  drafts: EditorDraft[];
+}
+
+export interface ImportFileResult {
+  drafts: EditorDraft[];
+  importedDrafts: EditorDraft[];
+  skippedCount: number;
+  sourceFormat: 'json' | 'text';
+  restoredTargetId?: string;
+  restoredSettings?: EditorSettings;
+}
+
+export function getStoredEditorSettings(): EditorSettings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const next: EditorSettings = {};
+    if (parsed.editorMode === 'chat' || parsed.editorMode === 'text') {
+      next.editorMode = parsed.editorMode;
+    }
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+export function setStoredEditorSettings(patch: Partial<EditorSettings>): EditorSettings {
+  const current = getStoredEditorSettings();
+  const next: EditorSettings = { ...current, ...patch };
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return next;
 }
 
 /**
@@ -52,6 +104,39 @@ export function detectAssetIdFromContent(
   }
 
   return defaultKey;
+}
+
+/**
+ * Extract a display title from VisuNov script text (`【タイトル】` block), falling back to filename.
+ */
+export function detectTitleFromContent(content: string, fallbackTitle: string): string {
+  if (content) {
+    const parsed = parseBlogContent(content);
+    const parsedTitle = parsed[0]?.title?.trim();
+    if (parsedTitle && parsedTitle !== '無題のシナリオ') {
+      return parsedTitle;
+    }
+
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      const inlineMatch = line.match(/^【タイトル】\s*(.+)$/);
+      if (inlineMatch && inlineMatch[1].trim()) {
+        return inlineMatch[1].trim();
+      }
+      if (line === '【タイトル】') {
+        for (let j = i + 1; j < lines.length; j++) {
+          const candidate = lines[j].trim();
+          if (candidate && !candidate.startsWith('【')) {
+            return candidate;
+          }
+          if (candidate.startsWith('【')) break;
+        }
+      }
+    }
+  }
+
+  return fallbackTitle.trim() || 'インポートしたシナリオ';
 }
 
 /**
@@ -147,6 +232,113 @@ function mapRecordToDraft(
   };
 }
 
+function formatFilenameTimestamp(date: Date = new Date()): string {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${yyyy}${mm}${dd}-${hh}${min}`;
+}
+
+export function sanitizeFilename(name: string, fallback: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .slice(0, 80);
+  return cleaned || fallback;
+}
+
+export function downloadTextFile(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function buildBackupPayload(
+  drafts: EditorDraft[],
+  options?: { playerTargetId?: string; settings?: EditorSettings }
+): BackupPayload {
+  return {
+    format: 'visunov-editor-backup',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    playerTargetId: options?.playerTargetId,
+    settings: options?.settings ?? getStoredEditorSettings(),
+    drafts,
+  };
+}
+
+export function exportAllDraftsAsJson(
+  drafts: EditorDraft[],
+  options?: { playerTargetId?: string; settings?: EditorSettings }
+): string {
+  const filename = `visunov-scenarios-${formatFilenameTimestamp()}.json`;
+  const payload = buildBackupPayload(drafts, options);
+  downloadTextFile(filename, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+  return filename;
+}
+
+export function exportSingleDraftAsJson(
+  draft: EditorDraft,
+  options?: { playerTargetId?: string; settings?: EditorSettings }
+): string {
+  const baseName = sanitizeFilename(draft.title, 'visunov-scenario');
+  const filename = `${baseName}.json`;
+  const payload = buildBackupPayload([draft], options);
+  downloadTextFile(filename, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+  return filename;
+}
+
+export function exportSingleDraftAsText(draft: EditorDraft): string {
+  const baseName = sanitizeFilename(draft.title, 'visunov-scenario');
+  const filename = `${baseName}.txt`;
+  downloadTextFile(filename, draft.content, 'text/plain;charset=utf-8');
+  return filename;
+}
+
+function normalizeCandidateDraft(
+  raw: unknown,
+  scenarios: Record<string, ScenarioConfig>
+): StoredDraftRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.content !== 'string') return null;
+
+  const now = new Date().toISOString();
+  const content = obj.content;
+  const title =
+    typeof obj.title === 'string' && obj.title.trim()
+      ? obj.title.trim()
+      : detectTitleFromContent(content, 'インポートしたシナリオ');
+  const preferredAsset = typeof obj.assetId === 'string' ? obj.assetId : undefined;
+  const assetId = detectAssetIdFromContent(content, scenarios, preferredAsset);
+
+  return {
+    id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : generateDraftId(),
+    title,
+    assetId,
+    content,
+    createdAt:
+      typeof obj.createdAt === 'string' && !Number.isNaN(new Date(obj.createdAt).getTime())
+        ? obj.createdAt
+        : now,
+    updatedAt:
+      typeof obj.updatedAt === 'string' && !Number.isNaN(new Date(obj.updatedAt).getTime())
+        ? obj.updatedAt
+        : now,
+    archived: Boolean(obj.archived),
+  };
+}
+
 class LocalStorageDraftRepository {
   list(scenarios: Record<string, ScenarioConfig>): EditorDraft[] {
     const records = readStoredRecords();
@@ -223,6 +415,136 @@ class LocalStorageDraftRepository {
     const records = readStoredRecords();
     const nextRecords = records.filter((rec) => rec.id !== id);
     writeStoredRecords(nextRecords);
+  }
+
+  importFromFileText(
+    rawText: string,
+    fileName: string,
+    scenarios: Record<string, ScenarioConfig>
+  ): ImportFileResult {
+    const cleanedText = rawText.replace(/^\uFEFF/, '');
+    const trimmed = cleanedText.trim();
+    if (!trimmed) {
+      throw new Error('ファイルが空のため読み込めませんでした。');
+    }
+
+    const isJsonExtension = /\.json$/i.test(fileName);
+    const looksLikeJson =
+      isJsonExtension || trimmed.startsWith('{') || trimmed.startsWith('[');
+
+    let candidates: StoredDraftRecord[] = [];
+    let sourceFormat: 'json' | 'text' = 'text';
+    let restoredTargetId: string | undefined;
+    let restoredSettings: EditorSettings | undefined;
+
+    if (looksLikeJson) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        if (isJsonExtension) {
+          throw new Error('JSONファイルの形式が正しくありません。');
+        }
+        parsed = null;
+      }
+
+      if (parsed !== null) {
+        sourceFormat = 'json';
+        if (Array.isArray(parsed)) {
+          candidates = parsed
+            .map((item) => normalizeCandidateDraft(item, scenarios))
+            .filter((item): item is StoredDraftRecord => item !== null);
+        } else if (parsed && typeof parsed === 'object') {
+          const obj = parsed as Record<string, unknown>;
+          if (typeof obj.playerTargetId === 'string') {
+            restoredTargetId = obj.playerTargetId;
+          }
+          if (obj.settings && typeof obj.settings === 'object') {
+            const s = obj.settings as Record<string, unknown>;
+            if (s.editorMode === 'chat' || s.editorMode === 'text') {
+              restoredSettings = setStoredEditorSettings({ editorMode: s.editorMode });
+            }
+          }
+
+          if (Array.isArray(obj.drafts)) {
+            candidates = obj.drafts
+              .map((item) => normalizeCandidateDraft(item, scenarios))
+              .filter((item): item is StoredDraftRecord => item !== null);
+          } else {
+            const single = normalizeCandidateDraft(obj, scenarios);
+            if (single) {
+              candidates = [single];
+            }
+          }
+        }
+
+        if (candidates.length === 0 && !restoredSettings && !restoredTargetId) {
+          throw new Error('読み込めるシナリオデータが見つかりませんでした。');
+        }
+      }
+    }
+
+    if (sourceFormat === 'text') {
+      const baseTitle = fileName.replace(/\.[^.]+$/, '') || 'インポートしたシナリオ';
+      const title = detectTitleFromContent(cleanedText, baseTitle);
+      const assetId = detectAssetIdFromContent(cleanedText, scenarios);
+      const now = new Date().toISOString();
+      candidates = [
+        {
+          id: generateDraftId(),
+          title,
+          assetId,
+          content: cleanedText,
+          createdAt: now,
+          updatedAt: now,
+          archived: false,
+        },
+      ];
+    }
+
+    const existing = readStoredRecords();
+    const existingIds = new Set(existing.map((r) => r.id));
+    const newRecords: StoredDraftRecord[] = [];
+    let skippedCount = 0;
+
+    for (const candidate of candidates) {
+      const isExactDuplicate = existing.some(
+        (r) => r.title === candidate.title && r.content === candidate.content
+      );
+      if (isExactDuplicate) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const safeId = existingIds.has(candidate.id) ? generateDraftId() : candidate.id;
+      existingIds.add(safeId);
+      newRecords.push({
+        ...candidate,
+        id: safeId,
+      });
+    }
+
+    const mergedRecords = [...newRecords, ...existing];
+    if (newRecords.length > 0) {
+      writeStoredRecords(mergedRecords);
+    }
+
+    const allDrafts = mergedRecords
+      .map((rec) => mapRecordToDraft(rec, scenarios))
+      .sort(
+        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+      );
+
+    const importedDrafts = newRecords.map((rec) => mapRecordToDraft(rec, scenarios));
+
+    return {
+      drafts: allDrafts,
+      importedDrafts,
+      skippedCount,
+      sourceFormat,
+      restoredTargetId,
+      restoredSettings,
+    };
   }
 }
 

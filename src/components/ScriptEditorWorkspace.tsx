@@ -6,6 +6,10 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { EditorDraft, PlayerPlaybackMode, SaveStatus, ScenarioConfig } from '../types';
 import type { PlayerTargetConfig } from '../services/githubScenarioSync';
+import {
+  getStoredEditorSettings,
+  setStoredEditorSettings,
+} from '../services/draftRepository';
 import { parseBlogContent } from '../utils/parser';
 import { buildPlayFromHereScript } from '../utils/scriptLines';
 import InsertionPalette, { InsertMode } from './InsertionPalette';
@@ -13,13 +17,17 @@ import ChatScriptComposer from './ChatScriptComposer';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   Copy,
+  Download,
+  FileCode2,
   FileText,
   Film,
   MessageSquare,
   Play,
   Plus,
   RefreshCw,
+  Upload,
 } from 'lucide-react';
 
 export type EditorInputMode = 'chat' | 'text';
@@ -39,6 +47,9 @@ interface ScriptEditorWorkspaceProps {
   onUpdateDraft: (patch: Partial<Pick<EditorDraft, 'title' | 'assetId' | 'content'>>) => void;
   onManualSave: () => void;
   onOpenPreview: (override?: PreviewOverride, mode?: PlayerPlaybackMode) => void;
+  onExportText: () => void;
+  onExportJson: () => void;
+  onImportFile: (file: File) => void;
 }
 
 function formatTime(iso: string | null): string {
@@ -64,14 +75,26 @@ export default function ScriptEditorWorkspace({
   onUpdateDraft,
   onManualSave,
   onOpenPreview,
+  onExportText,
+  onExportJson,
+  onImportFile,
 }: ScriptEditorWorkspaceProps) {
-  // Default to LINE-style chat composer on smartphones/tablets, 2-column text editor on desktop
-  const [editorMode, setEditorMode] = useState<EditorInputMode>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 1024 ? 'chat' : 'text'
-  );
+  // Restore user's preferred editor mode from localStorage, falling back to viewport-appropriate default
+  const [editorMode, setEditorMode] = useState<EditorInputMode>(() => {
+    const stored = getStoredEditorSettings().editorMode;
+    if (stored === 'chat' || stored === 'text') return stored;
+    return typeof window !== 'undefined' && window.innerWidth < 1024 ? 'chat' : 'text';
+  });
+
+  const handleChangeEditorMode = (nextMode: EditorInputMode) => {
+    setEditorMode(nextMode);
+    setStoredEditorSettings({ editorMode: nextMode });
+  };
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [copied, setCopied] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
 
   const parsedScenarios = useMemo(() => parseBlogContent(draft.content), [draft.content]);
 
@@ -210,7 +233,7 @@ export default function ScriptEditorWorkspace({
         type="button"
         role="tab"
         aria-selected={editorMode === 'chat'}
-        onClick={() => setEditorMode('chat')}
+        onClick={() => handleChangeEditorMode('chat')}
         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
           editorMode === 'chat'
             ? 'bg-white text-slate-900 shadow-xs'
@@ -224,7 +247,7 @@ export default function ScriptEditorWorkspace({
         type="button"
         role="tab"
         aria-selected={editorMode === 'text'}
-        onClick={() => setEditorMode('text')}
+        onClick={() => handleChangeEditorMode('text')}
         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
           editorMode === 'text'
             ? 'bg-white text-slate-900 shadow-xs'
@@ -234,6 +257,87 @@ export default function ScriptEditorWorkspace({
         <FileText className="w-3.5 h-3.5" />
         <span>テキスト</span>
       </button>
+    </div>
+  );
+
+  const hiddenImportInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept=".json,.txt,application/json,text/plain"
+      className="hidden"
+      onChange={(e) => {
+        const file = e.target.files?.[0];
+        if (file) {
+          onImportFile(file);
+        }
+        e.target.value = '';
+      }}
+    />
+  );
+
+  const renderExportMenu = (compact = false) => (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setIsExportMenuOpen((prev) => !prev)}
+        aria-expanded={isExportMenuOpen}
+        aria-haspopup="menu"
+        title="テキスト (.txt) または JSON (.json) でエクスポート"
+        className={
+          compact
+            ? 'p-2 text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer'
+            : 'inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap'
+        }
+      >
+        <Download className={compact ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
+        {!compact && (
+          <>
+            <span>エクスポート</span>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+          </>
+        )}
+      </button>
+
+      {isExportMenuOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-30"
+            onClick={() => setIsExportMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            role="menu"
+            aria-label="エクスポート形式を選択"
+            className="absolute right-0 mt-1.5 w-56 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 z-40"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setIsExportMenuOpen(false);
+                onExportText();
+              }}
+              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer text-left"
+            >
+              <FileText className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>ビジュノベ用テキスト (.txt)</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setIsExportMenuOpen(false);
+                onExportJson();
+              }}
+              className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer text-left"
+            >
+              <FileCode2 className="w-4 h-4 text-slate-600 shrink-0" />
+              <span>JSONデータ (.json)</span>
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 
@@ -262,7 +366,18 @@ export default function ScriptEditorWorkspace({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {hiddenImportInput}
             {modeSwitcher}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="ファイルからインポート"
+              title="JSON / TXT ファイルを読み込む"
+              className="p-2 text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+            </button>
+            {renderExportMenu(true)}
             <button
               type="button"
               onClick={handleCopyAll}
@@ -334,7 +449,20 @@ export default function ScriptEditorWorkspace({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {hiddenImportInput}
             {modeSwitcher}
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="JSON またはビジュノベ用テキスト (.txt) を読み込む"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>インポート</span>
+            </button>
+
+            {renderExportMenu(false)}
 
             <button
               type="button"

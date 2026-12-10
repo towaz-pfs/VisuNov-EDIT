@@ -1,4 +1,4 @@
-name: Deploy ADV_Edit to GitHub Pages
+name: Deploy VisuNov Editor to GitHub Pages
 
 on:
   push:
@@ -38,7 +38,7 @@ jobs:
 
       - name: Build static site for GitHub Pages
         run: |
-          npx vite build
+          npm run build
           cp dist/index.html dist/404.html
           touch dist/.nojekyll
 

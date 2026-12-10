@@ -15,6 +15,7 @@ import { DEFAULT_SCENARIOS } from './data/scenarios';
 import {
   getPlayerTargetConfig,
   getStoredPlayerTargetId,
+  isValidPlayerTargetId,
   loadCachedScenarios,
   PlayerTargetId,
   setStoredPlayerTargetId,
@@ -24,6 +25,9 @@ import {
   buildStarterScript,
   draftRepository,
   DRAFTS_STORAGE_KEY,
+  exportAllDraftsAsJson,
+  exportSingleDraftAsJson,
+  exportSingleDraftAsText,
 } from './services/draftRepository';
 import AssetPicker from './components/AssetPicker';
 import IntegrationTargetsView from './components/IntegrationTargetsView';
@@ -454,6 +458,105 @@ export default function App() {
     setView('targets');
   };
 
+  const handleExportAllJson = () => {
+    flushPendingSave();
+    try {
+      const latestDrafts = draftRepository.list(scenariosRef.current);
+      const filename = exportAllDraftsAsJson(latestDrafts, {
+        playerTargetId: playerTargetIdRef.current,
+      });
+      showSyncNotice(
+        'success',
+        `${filename} をダウンロードしました（${latestDrafts.length}件）`
+      );
+    } catch (err: unknown) {
+      showSyncNotice(
+        'error',
+        err instanceof Error ? err.message : 'JSONのエクスポートに失敗しました。'
+      );
+    }
+  };
+
+  const handleExportDraftText = (draft: EditorDraft) => {
+    flushPendingSave();
+    try {
+      const filename = exportSingleDraftAsText(draft);
+      showSyncNotice('success', `${filename} をダウンロードしました`);
+    } catch (err: unknown) {
+      showSyncNotice(
+        'error',
+        err instanceof Error ? err.message : 'テキストのエクスポートに失敗しました。'
+      );
+    }
+  };
+
+  const handleExportDraftJson = (draft: EditorDraft) => {
+    flushPendingSave();
+    try {
+      const filename = exportSingleDraftAsJson(draft, {
+        playerTargetId: playerTargetIdRef.current,
+      });
+      showSyncNotice('success', `${filename} をダウンロードしました`);
+    } catch (err: unknown) {
+      showSyncNotice(
+        'error',
+        err instanceof Error ? err.message : 'JSONのエクスポートに失敗しました。'
+      );
+    }
+  };
+
+  const handleImportFile = async (
+    file: File,
+    options?: { openFirstImported?: boolean }
+  ) => {
+    flushPendingSave();
+    setDraftsError(null);
+    try {
+      const rawText = await file.text();
+      const result = draftRepository.importFromFileText(
+        rawText,
+        file.name,
+        scenariosRef.current
+      );
+
+      setDrafts(result.drafts);
+
+      if (result.restoredTargetId && isValidPlayerTargetId(result.restoredTargetId)) {
+        handleSelectPlayerTarget(result.restoredTargetId);
+      }
+
+      if (options?.openFirstImported && result.importedDrafts.length > 0) {
+        setActiveDraftId(result.importedDrafts[0].id);
+        setSaveStatus('saved');
+        setLastSavedAt(result.importedDrafts[0].updatedAt);
+        setSaveError(null);
+        setView('editor');
+      }
+
+      const formatLabel = result.sourceFormat === 'json' ? 'JSON' : 'テキスト';
+      if (result.importedDrafts.length > 0) {
+        const skippedNote =
+          result.skippedCount > 0 ? `・重複${result.skippedCount}件スキップ` : '';
+        showSyncNotice(
+          'success',
+          `${result.importedDrafts.length}件のシナリオを読み込みました（${formatLabel}${skippedNote}）`
+        );
+      } else if (result.skippedCount > 0) {
+        showSyncNotice(
+          'success',
+          `同じ内容のシナリオが既に存在するためスキップしました（${result.skippedCount}件）`
+        );
+      } else {
+        showSyncNotice('success', '設定データを読み込みました');
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'ファイルのインポートに失敗しました。';
+      setDraftsError(msg);
+      showSyncNotice('error', msg);
+    }
+  };
+
   const handleOpenPreview = (
     override?: PreviewOverride,
     playbackMode: PlayerPlaybackMode = 'standard'
@@ -505,7 +608,7 @@ export default function App() {
             onClick={handleSwitchToList}
             className="hidden sm:inline-block text-sm xl:text-base font-bold tracking-tight text-slate-900 hover:text-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            ADV シナリオエディター
+            VisuNovエディター
           </button>
 
           {/* Mobile & Tablet Navigation Dropdown (< lg) */}
@@ -800,6 +903,9 @@ export default function App() {
             onUpdateDraft={handleUpdateActiveDraft}
             onManualSave={flushPendingSave}
             onOpenPreview={handleOpenPreview}
+            onExportText={() => handleExportDraftText(activeDraft)}
+            onExportJson={() => handleExportDraftJson(activeDraft)}
+            onImportFile={(file) => handleImportFile(file, { openFirstImported: true })}
           />
         ) : (
           <ScenarioListView
@@ -813,6 +919,9 @@ export default function App() {
             onDeleteDraft={handleDeleteDraft}
             onCreateNew={handleSwitchToPicker}
             onOpenTargets={handleSwitchToTargets}
+            onExportAllJson={handleExportAllJson}
+            onExportDraftText={handleExportDraftText}
+            onImportFile={(file) => handleImportFile(file)}
           />
         )}
       </div>

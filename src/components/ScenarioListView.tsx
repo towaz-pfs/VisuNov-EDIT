@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { EditorDraft, PlayerPlaybackMode } from '../types';
 import type { PlayerTargetConfig } from '../services/githubScenarioSync';
 import {
@@ -12,6 +12,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Download,
   FileText,
   Film,
   Globe,
@@ -19,6 +20,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
 
 type ListScope = 'active' | 'archived';
@@ -36,6 +38,9 @@ interface ScenarioListViewProps {
   onDeleteDraft: (draftId: string) => void;
   onCreateNew: () => void;
   onOpenTargets: () => void;
+  onExportAllJson: () => void;
+  onExportDraftText: (draft: EditorDraft) => void;
+  onImportFile: (file: File) => void;
 }
 
 function formatFullDateTime(iso: string | null | undefined): string {
@@ -65,7 +70,11 @@ export default function ScenarioListView({
   onDeleteDraft,
   onCreateNew,
   onOpenTargets,
+  onExportAllJson,
+  onExportDraftText,
+  onImportFile,
 }: ScenarioListViewProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [scope, setScope] = useState<ListScope>('active');
   const [query, setQuery] = useState('');
   const [assetFilter, setAssetFilter] = useState<string>('ALL');
@@ -182,7 +191,41 @@ export default function ScenarioListView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,.txt,application/json,text/plain"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                onImportFile(file);
+              }
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="JSONバックアップまたはビジュノベ用テキスト (.txt) を読み込む"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:border-slate-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-4 h-4" />
+            <span>インポート</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportAllJson}
+            title="全シナリオと設定をJSONファイルでダウンロード"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:border-slate-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-4 h-4" />
+            <span>エクスポート</span>
+          </button>
+
           <button
             type="button"
             onClick={onCreateNew}
@@ -500,6 +543,17 @@ export default function ScenarioListView({
                               開く
                             </button>
 
+                            <button
+                              type="button"
+                              onClick={() => onExportDraftText(draft)}
+                              aria-label={`${draft.title} をテキスト形式でダウンロード`}
+                              title="ビジュノベ用テキスト (.txt) をダウンロード"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 hover:text-slate-900 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span className="hidden xl:inline">TXT</span>
+                            </button>
+
                             {scope === 'active' ? (
                               <button
                                 type="button"
@@ -632,6 +686,15 @@ export default function ScenarioListView({
                           className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
                         >
                           開く
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onExportDraftText(draft)}
+                          title="ビジュノベ用テキスト (.txt) をダウンロード"
+                          className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>TXT出力</span>
                         </button>
                         {scope === 'active' ? (
                           <button

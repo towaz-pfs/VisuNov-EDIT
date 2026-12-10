@@ -570,30 +570,7 @@ export async function syncScenariosFromGitHub(
     }
   }
 
-  // 2. Fallback via local Express server endpoint (if running full-stack server)
-  try {
-    const res = await fetchWithTimeout(
-      `/api/github-scenarios?owner=${encodeURIComponent(target.githubOwner)}&repo=${encodeURIComponent(target.githubRepo)}&t=${cacheBuster}`,
-      { cache: 'no-store' }
-    );
-    if (res.ok) {
-      const data = (await res.json()) as {
-        success?: boolean;
-        sourceCode?: string;
-        branch?: string;
-      };
-      if (data.success && data.sourceCode && data.branch) {
-        const scenarios = parseScenariosTypeScript(data.sourceCode, data.branch, target);
-        const syncedAt = new Date().toISOString();
-        saveCachedScenarios({ scenarios, branch: data.branch, syncedAt }, target.id);
-        return { scenarios, source: 'github', branch: data.branch, syncedAt };
-      }
-    }
-  } catch {
-    // Server endpoint unavailable in static preview mode
-  }
-
-  // 3. Fallback to cached GitHub data
+  // 2. Fallback to cached GitHub data
   const cached = loadCachedScenarios(target.id);
   if (cached) {
     return {
